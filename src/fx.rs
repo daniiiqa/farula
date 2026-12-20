@@ -24,9 +24,10 @@ pub enum Fx {
     Wipe,
     Pixelado,
     Humo,
+    Foquitos,
 }
 
-pub const ALL: [Fx; 14] = [
+pub const ALL: [Fx; 15] = [
     Fx::Iris,
     Fx::Quemado,
     Fx::Glitch,
@@ -41,6 +42,7 @@ pub const ALL: [Fx; 14] = [
     Fx::Wipe,
     Fx::Pixelado,
     Fx::Humo,
+    Fx::Foquitos,
 ];
 
 impl Fx {
@@ -60,6 +62,7 @@ impl Fx {
             "wipe" | "barrida" => Fx::Wipe,
             "pixelado" | "pixel" => Fx::Pixelado,
             "humo" | "smoke" => Fx::Humo,
+            "foquitos" | "luces" | "lights" => Fx::Foquitos,
             _ => return None,
         })
     }
@@ -79,6 +82,7 @@ impl Fx {
             Fx::Wipe => "wipe",
             Fx::Pixelado => "pixelado",
             Fx::Humo => "humo",
+            Fx::Foquitos => "foquitos",
         }
     }
     /// Cuánto dura el reveal (segundos).
@@ -98,6 +102,7 @@ impl Fx {
             Fx::Wipe => 0.7,
             Fx::Pixelado => 1.0,
             Fx::Humo => 2.0,
+            Fx::Foquitos => 1.7,
         }
     }
 }
@@ -160,6 +165,7 @@ pub fn paint(fx: Fx, data: &Data, canvas: &mut [u8], s: &Scene) {
         (Fx::Wipe, _) => wipe(canvas, s),
         (Fx::Pixelado, _) => pixelado(canvas, s),
         (Fx::Humo, Data::Humo(h)) => h.paint(canvas, s),
+        (Fx::Foquitos, _) => foquitos(canvas, s),
         _ => iris(canvas, s),
     }
 }
@@ -1099,4 +1105,72 @@ impl Humo {
             }
         });
     }
+}
+
+// ─── foquitos ───────────────────────────────────────────────────────────────
+
+/// Las luces del sonidero: la pantalla vieja se vuelve un tablero de focos
+/// (cada uno del color de su pedazo) y se van apagando en persecución, en
+/// espiral desde el cursor; cada foco da un flashazo de neón antes de irse y
+/// por los huecos ya se ve la pantalla nueva.
+fn foquitos(canvas: &mut [u8], s: &Scene) {
+    let cell = ((16.0 * s.sf) as usize).max(4);
+    let cf = cell as f32;
+    let rad = cf * 0.40;
+    let halo = cf * 0.62;
+    let k = 1.0 - s.dim * 0.5;
+    // el tablero aparece rápido y luego empieza la persecución
+    let m = smooth(s.t / 0.16);
+    let neon = [s.accent, [1.0, 0.17, 0.84], [0.16, 0.94, 1.0], [0.78, 1.0, 0.24], [1.0, 0.72, 0.1]];
+    let nx = s.w.div_ceil(cell);
+    let tau = std::f32::consts::TAU;
+    par_rows(canvas, s.w, |y, row| {
+        let j = y / cell;
+        let ccy = (j * cell) as f32 + cf / 2.0;
+        let vy = y as f32 + 0.5 - ccy;
+        for i in 0..nx {
+            let (x0, x1) = (i * cell, ((i + 1) * cell).min(s.w));
+            let ccx = x0 as f32 + cf / 2.0;
+            let (dx, dy) = (ccx - s.cx, ccy - s.cy);
+            let dist = (dx.hypot(dy) / s.far).min(1.0);
+            // espiral: la distancia y el ángulo; en bandas, como las luces que corren
+            let ang = (dy.atan2(dx) / tau + 0.5 + dist * 2.0).fract();
+            let band = (dist * 9.0) as usize;
+            let delay = 0.16 + 0.58 * (dist * 0.7 + ang * 0.3) + 0.04 * rand01(hash((j * 7919 + i) as u32) ^ s.seed);
+            let p = ((s.t - delay) / 0.11).clamp(0.0, 1.0);
+            // el color del foco: el de su centro, más vivo
+            let c = old(at(s, ccx, ccy), k);
+            let hi = c[0].max(c[1]).max(c[2]).max(0.05);
+            let lit = mix(c, [c[0] / hi, c[1] / hi, c[2] / hi], 0.35);
+            let flash = if p > 0.0 { (1.0 - p) * 1.6 } else { 0.0 };
+            let col = mix(lit, neon[(band + i + j) % neon.len()], (flash * 0.8).min(1.0));
+            let col = [col[0] * (1.0 + flash), col[1] * (1.0 + flash), col[2] * (1.0 + flash)];
+            let r_now = rad * (1.0 - p * p);
+            let gap_a = (1.0 - p) * (1.0 - smooth((s.t - 0.1) / 0.5) * 0.35);
+            for x in x0..x1 {
+                let d = &mut row[x * 4..x * 4 + 4];
+                if p >= 1.0 {
+                    d.copy_from_slice(&[0, 0, 0, 0]);
+                    continue;
+                }
+                let vx = x as f32 + 0.5 - ccx;
+                let r = vx.hypot(vy);
+                let own = old(at(s, x as f32, y as f32), k);
+                if r <= r_now {
+                    // el foco: un poco más claro al centro
+                    let shine = 1.0 + 0.35 * (1.0 - r / rad.max(1.0));
+                    let bulb = [col[0] * shine, col[1] * shine, col[2] * shine];
+                    let o = mix(own, bulb, m);
+                    put(d, o[0], o[1], o[2], 1.0);
+                } else {
+                    // el hueco: la foto que se oscurece, con el resplandor del foco
+                    let g = if r < halo { (1.0 - (r - r_now) / (halo - r_now).max(1.0)).max(0.0) * 0.55 } else { 0.0 };
+                    let dark = mix(own, [0.0, 0.0, 0.0], m * 0.92);
+                    let a = (1.0 - m) + m * gap_a.max(g);
+                    let o = mix(dark, col, g * m);
+                    put(d, o[0] * a.min(1.0), o[1] * a.min(1.0), o[2] * a.min(1.0), a);
+                }
+            }
+        }
+    });
 }

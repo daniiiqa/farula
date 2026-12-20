@@ -65,6 +65,10 @@ fn pidfile() -> PathBuf {
 fn readyfile() -> PathBuf {
     runtime().join("farula.ready")
 }
+/// está desde que se pide revelar: este telón ya se va, no tapa otro cambio
+fn openfile() -> PathBuf {
+    runtime().join("farula.abriendo")
+}
 /// el efecto que pidió `farula reveal <fx>` (la señal no lleva datos)
 fn fxfile() -> PathBuf {
     runtime().join("farula.fx")
@@ -136,6 +140,7 @@ fn reveal(fx: Option<&str>) -> i32 {
             let _ = std::fs::remove_file(fxfile());
         }
     }
+    let _ = std::fs::write(openfile(), "");
     unsafe { libc::kill(pid, libc::SIGUSR1) };
     0
 }
@@ -183,9 +188,18 @@ fn freeze(flags: &[String]) -> i32 {
     if home(".config/hypr/farula.off").exists() {
         return 1;
     }
-    if running().is_some() {
+    if running().is_some() && !openfile().exists() {
         return 0;
     }
+    // otro cambio mientras el de antes todavía se abre: que termine su efecto
+    // y entonces sí, uno nuevo (si no, el cambio se vería sin telón)
+    for _ in 0..200 {
+        if running().is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let _ = std::fs::remove_file(openfile());
     let _ = std::fs::remove_file(readyfile());
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let mut cmd = Command::new(exe);
@@ -491,6 +505,7 @@ fn run(opts: Opts) -> Result<(), String> {
     let result = curtain(sigs, opts);
     let _ = std::fs::remove_file(pidfile());
     let _ = std::fs::remove_file(readyfile());
+    let _ = std::fs::remove_file(openfile());
     result
 }
 
